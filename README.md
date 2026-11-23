@@ -157,3 +157,55 @@ Disk safety: dumps are gzipped, at most MAX_SETS (40) sets are kept, and no
 dump is taken when the volume has less than MIN_FREE_MB (500) free.
 
 The process does not survive a pod restart; start it again afterwards.
+
+
+How to Use node-disk-monitor.sh
+-------------------------------
+
+node-disk-monitor.sh takes one disk-usage snapshot per day of a node pod's
+/opt/jcloudnode/data (attachment blobs, logs, scripts, support zips) and
+reports day-over-day growth. Its main use is spotting attachments eating the
+node's disk.
+
+Run it from any machine with kubectl access to the pod (nothing is installed
+in the pod; it only runs df/du/find/ls over kubectl exec). Leave POD unset to
+run it directly inside the pod instead.
+
+1. Take a snapshot (once a day; re-running the same day replaces it)
+POD=<pod> NAMESPACE=<namespace> ./node-disk-monitor.sh collect
+
+2. See the growth
+POD=<pod> ./node-disk-monitor.sh report 14
+
+3. Schedule it (cron, 00:05 UTC daily)
+5 0 * * * POD=<pod> NAMESPACE=<namespace> OUT_DIR=/var/lib/disk-monitor /path/to/node-disk-monitor.sh collect
+
+What it records per day (OUT_DIR/disk-history-<pod>.csv)
+- volume holding the data dir: used / total / %                     (df -h)
+- data dir: total size and file count
+- each subdir (logs, scripts, support-zip, ...): size and file count
+- "(top-level files)": files directly in the data dir, which is the blob
+  temp dir, so growth here is attachments
+- stale: files older than STALE_DAYS (default 2), i.e. attachments that were
+  never cleaned up
+- OUT_DIR/largest-<pod>-<date>.txt: the day's largest files      (ls -lS)
+
+Example report
+date          vol used   vol%    data dir      Δ/day      files       stale  stale #
+2026-11-20      4.8 GB    21%     15.3 MB           -          5      8.6 MB        3
+2026-11-23      4.8 GB    22%     39.1 MB      8.0 MB         11      8.6 MB        3
+
+location                        size now      growth     per day   files Δ
+(top-level files)                33.4 MB     22.9 MB      7.6 MB          6
+logs                              5.7 MB    976.0 KB    325.3 KB          0
+
+At 8.0 MB/day the volume (17.4 GB free) fills in ~2247 day(s).
+
+Alerting: collect exits 2 when the volume is above FS_ALERT_PCT (default 85);
+set SLACK_WEBHOOK_URL to also post the alert to Slack.
+
+Other settings (environment variables): KUBE_CONTEXT, CONTAINER, NODE_NAME,
+DATA_DIR (default /opt/jcloudnode/data), LARGEST_N (default 25).
+
+Note: if /opt/jcloudnode/data is not on a persistent volume, df reports the
+container filesystem and the numbers reset when the pod restarts.
